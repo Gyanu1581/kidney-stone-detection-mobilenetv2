@@ -1,14 +1,19 @@
-import os
+from config import find_dataset_dir
 
-DATA_DIR = "dataset_raw/Original_Dataset"
 
-print(f"\n🔍 Looking inside: {os.path.abspath(DATA_DIR)}")
+def main():
+    try:
+        data_dir = find_dataset_dir()
+    except FileNotFoundError as exc:
+        print(f"❌ {exc}")
+        return
 
-if not os.path.exists(DATA_DIR):
-    print("❌ Folder does not exist!")
-else:
-    for folder in os.listdir(DATA_DIR):
-        folder_path = os.path.join(DATA_DIR, folder)
-        if os.path.isdir(folder_path):
-            file_count = len(os.listdir(folder_path))
-            print(f"📁 Found folder '{folder}' with {file_count} images.")
+    print(f"\n🔍 Looking inside: {data_dir}")
+    for folder_path in sorted(data_dir.iterdir()):
+        if folder_path.is_dir():
+            file_count = sum(1 for item in folder_path.iterdir() if item.is_file())
+            print(f"📁 Found folder '{folder_path.name}' with {file_count} images.")
+
+
+if __name__ == "__main__":
+    main()

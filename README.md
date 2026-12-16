@@ -17,23 +17,46 @@ Deep learning project for detecting kidney stones from CT scan images using Tens
 - NumPy
 - Scikit-learn
 - Matplotlib
+- Seaborn
+- Pillow
 
 ## Project Structure
-train.py
-model.py
-preprocess.py
-evaluate.py
-predict.py
-gui.py
+- `src/config.py`
+- `src/download_dataset.py`
+- `src/reset_data.py`
+- `src/check_data.py`
+- `src/preprocess.py`
+- `src/model.py`
+- `src/train.py`
+- `src/evaluate.py`
+- `src/predict.py`
+- `src/gui.py`
 
 ## Installation
+```bash
 pip install -r requirements.txt
+```
+
+## Download Dataset
+```bash
+python src/download_dataset.py
+```
 
 ## Run Training
-python train.py
+```bash
+python src/train.py
+```
 
 ## Run Evaluation
-python evaluate.py
+```bash
+python src/evaluate.py
+```
+
+## Run Prediction / GUI
+```bash
+python src/predict.py path/to/ct_scan.jpg
+python src/gui.py
+```
 
 ## Results
 - ROC-AUC: 0.916

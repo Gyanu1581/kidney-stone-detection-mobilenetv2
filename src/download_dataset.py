@@ -1,19 +1,15 @@
-import kagglehub
-import shutil
 import os
+import shutil
+import kagglehub
+
+from config import DATASET_RAW_DIR, KAGGLE_DATASET
 
 # Download dataset
-path = kagglehub.dataset_download(
-    "orvile/axial-ct-imaging-dataset-kidney-stone-detection"
-)
-
+path = kagglehub.dataset_download(KAGGLE_DATASET)
 print("Downloaded at:", path)
 
-# OPTIONAL: move dataset to project dataset folder
-DEST = "../dataset_raw"
-
-if not os.path.exists(DEST):
-    shutil.copytree(path, DEST)
-    print("Dataset copied to dataset_raw/")
+if not DATASET_RAW_DIR.exists():
+    shutil.copytree(path, DATASET_RAW_DIR)
+    print(f"Dataset copied to {DATASET_RAW_DIR}")
 else:
-    print("dataset_raw already exists")
+    print(f"{DATASET_RAW_DIR} already exists")

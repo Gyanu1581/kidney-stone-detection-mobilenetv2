@@ -1,85 +1,122 @@
+import sys
 import cv2
+import matplotlib.pyplot as plt
 import numpy as np
 import tensorflow as tf
-import matplotlib.pyplot as plt
 
-# Load model once when the script starts
-model = tf.keras.models.load_model("model/kidney_stone_model.h5")
+from config import HEATMAP_OUTPUT_PATH, MODEL_PATH
+from preprocess import prepare_model_input
 
-def get_last_conv_layer(model_to_search):
-    """Dynamically finds the last Convolutional layer in the model."""
-    for layer in reversed(model_to_search.layers):
+_model = None
+
+
+def get_model():
+    """Lazily load and cache the trained Keras model."""
+    global _model
+    if _model is None:
+        if not MODEL_PATH.exists():
+            raise FileNotFoundError(
+                f"Trained model not found at '{MODEL_PATH}'. Run 'python src/train.py' first."
+            )
+        _model = tf.keras.models.load_model(MODEL_PATH)
+    return _model
+
+
+def find_conv_target(model_to_search):
+    """Find the last Conv2D layer, including inside a nested transfer-learning base model."""
+    for idx, layer in reversed(list(enumerate(model_to_search.layers))):
         if isinstance(layer, tf.keras.layers.Conv2D):
-            return model_to_search, layer.name
-        # If using Transfer Learning, search inside the nested base model
+            return None, None, layer.name
         if isinstance(layer, tf.keras.Model):
             for inner_layer in reversed(layer.layers):
                 if isinstance(inner_layer, tf.keras.layers.Conv2D):
-                    return layer, inner_layer.name
-    return None, None
+                    return idx, layer, inner_layer.name
+    return None, None, None
+
+
+def compute_gradcam_heatmap(model, img_batch):
+    """Compute a normalized Grad-CAM heatmap with respect to the final stone prediction."""
+    base_idx, base_model, last_conv_name = find_conv_target(model)
+    if last_conv_name is None:
+        return None
+
+    if base_idx is not None:
+        conv_extractor = tf.keras.models.Model(
+            inputs=base_model.inputs,
+            outputs=[base_model.get_layer(last_conv_name).output, base_model.output],
+        )
+        x = tf.convert_to_tensor(img_batch, dtype=tf.float32)
+        for layer in model.layers[:base_idx]:
+            x = layer(x, training=False)
+
+        with tf.GradientTape() as tape:
+            conv_outputs, base_out = conv_extractor(x, training=False)
+            y = base_out
+            for layer in model.layers[base_idx + 1 :]:
+                y = layer(y, training=False)
+            class_channel = y[:, 0]
+    else:
+        grad_model = tf.keras.models.Model(
+            inputs=model.inputs,
+            outputs=[model.get_layer(last_conv_name).output, model.output],
+        )
+        with tf.GradientTape() as tape:
+            conv_outputs, preds = grad_model(img_batch, training=False)
+            class_channel = preds[:, 0]
+
+    grads = tape.gradient(class_channel, conv_outputs)
+    if grads is None:
+        return None
+
+    pooled_grads = tf.reduce_mean(grads, axis=(0, 1, 2))
+    heatmap = conv_outputs[0] @ pooled_grads[..., tf.newaxis]
+    heatmap = tf.squeeze(heatmap)
+    heatmap = tf.maximum(heatmap, 0)
+
+    max_val = tf.math.reduce_max(heatmap)
+    if max_val > 0:
+        heatmap = heatmap / max_val
+    return heatmap.numpy()
+
 
 def predict_image(image_path):
-    # 1. Read and fix image colors (BGR to RGB)
-    img = cv2.imread(image_path)
-    img_rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
-    img_resized = cv2.resize(img_rgb, (224, 224))
-    
-    # Prepare for prediction
-    img_array = np.expand_dims(img_resized, axis=0)
-    
-    # Auto-detect if we need to scale manually (1/255)
+    """Run kidney stone prediction and generate a Grad-CAM heatmap overlay."""
+    model = get_model()
     has_rescaling = any("rescaling" in layer.name.lower() for layer in model.layers)
-    if not has_rescaling:
-        img_array = img_array / 255.0
+    img_rgb, img_batch = prepare_model_input(image_path, has_rescaling=has_rescaling)
 
-    # 2. Get Prediction & Format Label
-    prediction = model.predict(img_array, verbose=0)[0][0]
+    prediction = float(model.predict(img_batch, verbose=0)[0][0])
     if prediction > 0.5:
-        label = f"Stone Detected ({prediction*100:.1f}% Confidence)"
+        label = f"Stone Detected ({prediction * 100:.1f}% Confidence)"
     else:
-        label = f"Normal Kidney ({(1-prediction)*100:.1f}% Confidence)"
+        label = f"Normal Kidney ({(1.0 - prediction) * 100:.1f}% Confidence)"
 
-    # 3. Generate Grad-CAM Heatmap
-    target_model, last_conv_layer_name = get_last_conv_layer(model)
-    
-    if target_model and last_conv_layer_name:
-        try:
-            # Map inputs to the last conv layer and the final output
-            grad_model = tf.keras.models.Model(
-                [target_model.inputs], 
-                [target_model.get_layer(last_conv_layer_name).output, target_model.output]
+    try:
+        heatmap = compute_gradcam_heatmap(model, img_batch)
+        if heatmap is not None:
+            heatmap_uint8 = np.uint8(255 * heatmap)
+            colormap = plt.get_cmap("jet")
+            heatmap_colors = colormap(np.arange(256))[:, :3][heatmap_uint8]
+            heatmap_colors = cv2.resize(
+                heatmap_colors, (img_rgb.shape[1], img_rgb.shape[0])
             )
-            
-            with tf.GradientTape() as tape:
-                inputs = img_array if target_model == model else img_array / 255.0 
-                last_conv_layer_output, preds = grad_model(inputs)
-                class_channel = preds[:, 0]
 
-            # Calculate gradients 
-            grads = tape.gradient(class_channel, last_conv_layer_output)
-            pooled_grads = tf.reduce_mean(grads, axis=(0, 1, 2))
-            
-            # Overlay gradients onto the feature map
-            heatmap = last_conv_layer_output[0] @ pooled_grads[..., tf.newaxis]
-            heatmap = tf.squeeze(heatmap)
-            heatmap = tf.maximum(heatmap, 0) / tf.math.reduce_max(heatmap)
-            heatmap = heatmap.numpy()
+            superimposed_img = heatmap_colors * 0.4 + (img_rgb.astype(np.float32) / 255.0) * 0.6
+            superimposed_img = np.clip(superimposed_img, 0.0, 1.0)
 
-            # 4. Superimpose heatmap onto the original image
-            heatmap = np.uint8(255 * heatmap)
-            colormap = plt.get_cmap("jet") # Red = High impact, Blue = Low impact
-            heatmap_colors = colormap(np.arange(256))[:, :3][heatmap]
-            
-            heatmap_colors = cv2.resize(heatmap_colors, (img.shape[1], img.shape[0]))
-            superimposed_img = heatmap_colors * 0.4 + (img_rgb / 255.0)
-            superimposed_img = np.clip(superimposed_img, 0, 1)
-            
-            output_path = "heatmap_result.jpg"
-            plt.imsave(output_path, superimposed_img)
-            return label, output_path
-            
-        except Exception as e:
-            print(f"Heatmap generation bypassed: {e}")
-            
-    # Fallback if no heatmap could be generated
-    return label, image_path
+            plt.imsave(HEATMAP_OUTPUT_PATH, superimposed_img)
+            return label, str(HEATMAP_OUTPUT_PATH)
+    except Exception as exc:
+        print(f"Heatmap generation bypassed: {exc}")
+
+    return label, str(image_path)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        print("Usage: python src/predict.py <path_to_ct_image>")
+        sys.exit(1)
+
+    pred_label, out_path = predict_image(sys.argv[1])
+    print(pred_label)
+    print(f"Saved visualization at: {out_path}")
